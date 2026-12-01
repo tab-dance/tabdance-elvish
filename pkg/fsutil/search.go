@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"time"
 
 	"src.elv.sh/pkg/env"
 )
@@ -27,8 +29,52 @@ func IsExecutable(stat os.FileInfo) bool {
 //
 // NOTE: EachExternal may generate the same command multiple times; once for each time it appears in
 // $E:PATH. That is, no deduplication of the files found by scanning $E:PATH is performed.
+//
+// The scan result is cached for a short time, and until $E:PATH changes: the
+// common caller is tab completion, which would otherwise stat every file in
+// every PATH directory on every invocation. A command installed or made
+// executable during that window is not offered until the cache refreshes.
 func EachExternal(f func(string)) {
-	for _, dir := range searchPaths() {
+	for _, cmd := range externalCommands() {
+		f(cmd)
+	}
+}
+
+// externalCacheTTL is how long a $PATH directory scan stays valid. It is short
+// enough that newly installed commands appear on the next completion attempt
+// after a pause, and long enough that repeated invocations within one burst
+// share a scan.
+var externalCacheTTL = 2 * time.Second
+
+// timeNow can be replaced in tests to control cache expiry.
+var timeNow = time.Now
+
+var (
+	externalCacheMu    sync.Mutex
+	externalCacheInit  bool
+	externalCacheCmds  []string
+	externalCachePath  string
+	externalCacheStamp time.Time
+)
+
+func externalCommands() []string {
+	externalCacheMu.Lock()
+	defer externalCacheMu.Unlock()
+	path := os.Getenv(env.PATH)
+	now := timeNow()
+	if !externalCacheInit || externalCachePath != path ||
+		now.Sub(externalCacheStamp) > externalCacheTTL {
+		externalCacheCmds = scanExternal(path)
+		externalCachePath = path
+		externalCacheStamp = now
+		externalCacheInit = true
+	}
+	return externalCacheCmds
+}
+
+func scanExternal(path string) []string {
+	var cmds []string
+	for _, dir := range filepath.SplitList(path) {
 		files, err := os.ReadDir(dir)
 		if err != nil {
 			// In practice this rarely happens. There isn't much we can reasonably do when it does
@@ -38,12 +84,9 @@ func EachExternal(f func(string)) {
 		for _, file := range files {
 			stat, err := file.Info()
 			if err == nil && IsExecutable(stat) {
-				f(stat.Name())
+				cmds = append(cmds, stat.Name())
 			}
 		}
 	}
-}
-
-func searchPaths() []string {
-	return strings.Split(os.Getenv(env.PATH), string(filepath.ListSeparator))
+	return cmds
 }

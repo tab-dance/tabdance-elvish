@@ -199,20 +199,16 @@ func (cp *compiler) formBody(n *parse.Form) formBody {
 		return formBody{}
 	}
 
-	// Determine if this form is a special command.
+	var headOp valuesOp
 	if head, ok := cmpd.StringLiteral(n.Head); ok {
-		special, _ := resolveCmdHeadInternally(cp, head, n.Head)
+		// Head is a literal string: resolve it once as an internal command,
+		// i.e. a builtin special command or a function.
+		special, fnRef := resolveCmdHeadInternally(cp, head, n.Head)
 		if special != nil {
 			specialOp := special(cp, n)
 			return formBody{specialOp: specialOp}
 		}
-	}
-
-	var headOp valuesOp
-	if head, ok := cmpd.StringLiteral(n.Head); ok {
-		// Head is a literal string: resolve to function or external (special
-		// commands are already handled above).
-		if _, fnRef := resolveCmdHeadInternally(cp, head, n.Head); fnRef != nil {
+		if fnRef != nil {
 			headOp = variableOp{n.Head.Range(), false, head + FnSuffix, fnRef}
 		} else {
 			cp.autofixUnresolvedVar(head + FnSuffix)
