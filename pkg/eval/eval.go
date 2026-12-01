@@ -357,6 +357,17 @@ func (ev *Evaler) globalSnapshotGoid(goid uint64) *Ns {
 	return ev.global.clone()
 }
 
+// globalStaticSnapshot returns a compile-time view of the default global
+// namespace: it takes the same transaction as GlobalSnapshot, but copies only
+// the metadata, sharing nothing with the live namespace, since a concurrent
+// Eval may mutate the live metadata in place during rollback. Callers that
+// only need to look up a single name should use GlobalVar instead.
+func (ev *Evaler) globalStaticSnapshot() *staticNs {
+	ev.lockGlobalEval()
+	defer ev.unlockGlobalEval()
+	return &staticNs{infos: append([]staticVarInfo(nil), ev.global.infos...)}
+}
+
 // GlobalVar returns the variable with the given name in the default global
 // namespace, or nil if no such variable exists. It is safe to call
 // concurrently with default-global Eval; like GlobalSnapshot it serializes on
@@ -711,14 +722,15 @@ func (ev *Evaler) Check(src parse.Source, w io.Writer) (error, []string, error) 
 // CheckTree checks the given parsed source tree for autofixes and compilation
 // errors. If w is not nil, deprecation messages are written to it.
 //
-// The default global namespace is read through GlobalSnapshot so that the
-// compile-time view is metadata-consistent with concurrent default-global
-// Eval transactions.
+// The default global namespace is read through globalStaticSnapshot so that
+// the compile-time view is metadata-consistent with concurrent default-global
+// Eval transactions, without cloning variable slots the compiler never
+// touches.
 func (ev *Evaler) CheckTree(tree parse.Tree, w io.Writer) ([]string, error) {
 	ev.mu.RLock()
 	b, m := ev.builtin, ev.modules
 	ev.mu.RUnlock()
-	g := ev.GlobalSnapshot()
-	_, autofixes, compileErr := compile(b.static(), g.static(), mapKeys(m), tree, w)
+	g := ev.globalStaticSnapshot()
+	_, autofixes, compileErr := compile(b.static(), g, mapKeys(m), tree, w)
 	return autofixes, compileErr
 }
