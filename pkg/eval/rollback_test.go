@@ -1,6 +1,8 @@
 package eval
 
 import (
+	"fmt"
+	"strconv"
 	"testing"
 
 	"src.elv.sh/pkg/parse"
@@ -175,7 +177,62 @@ func TestDeletedEntriesAreSweptAfterNextDeclaringChunk(t *testing.T) {
 				info.hidden, info.deleted, info.activated)
 		}
 	}
-	if ev.global.hasTombstones {
+	if ev.global.hasDeleted {
 		t.Errorf("tombstone flag not cleared by sweep")
+	}
+}
+
+// Redeclaring a name appends a shadow entry and marks the old one deleted; the
+// default-global pre-compile sweep must drop those dead entries so the layout
+// stays bounded instead of growing with every redeclaration.
+func TestRedeclarationsDoNotGrowGlobal(t *testing.T) {
+	ev := NewEvaler()
+	mustEval(t, ev, "var x = 1")
+	for i := 0; i < 50; i++ {
+		mustEval(t, ev, "var x = "+strconv.Itoa(i+2))
+	}
+	mustEval(t, ev, "put ok")
+	if n := len(ev.global.infos); n > 2 {
+		t.Errorf("global ns has %d entries after 50 redeclarations; shadow entries accumulate", n)
+	}
+	if v := ev.GlobalVar("x"); v == nil || fmt.Sprint(v.Get()) != "51" {
+		t.Errorf("x = %v, want 51", v)
+	}
+	if ev.global.hasDeleted {
+		t.Errorf("dead-entry flag not cleared by sweep")
+	}
+}
+
+// An executed del leaves a deleted entry behind; the next default-global Eval
+// must sweep it without disturbing other bindings.
+func TestExecutedDelIsSweptByNextEval(t *testing.T) {
+	ev := NewEvaler()
+	mustEval(t, ev, "var x = 1")
+	mustEval(t, ev, "var y = 2")
+	mustEval(t, ev, "del x")
+	mustEval(t, ev, "put ok")
+	for _, info := range ev.global.infos {
+		if info.name == "x" {
+			t.Errorf("executed-del entry x not swept: hidden=%v deleted=%v",
+				info.hidden, info.deleted)
+		}
+	}
+	if !ev.Global().HasKeyString("y") {
+		t.Errorf("y missing after sweeping del of x")
+	}
+}
+
+// Sweeping a redeclaration's dead shadow entry must not affect closures that
+// captured the old binding: they hold the variable object, not the entry.
+func TestSweptBindingRemainsVisibleToClosures(t *testing.T) {
+	ev := NewEvaler()
+	mustEval(t, ev, "var x = old; var out = _; fn f {|| put $x }")
+	mustEval(t, ev, "var x = new; nop")
+	mustEval(t, ev, "put ok")
+	if err := ev.Eval(parse.Source{Name: "[test]", Code: "set out = ($f~)"}, EvalCfg{}); err != nil {
+		t.Fatalf("call f: %v", err)
+	}
+	if got := fmt.Sprint(ev.GlobalVar("out").Get()); got != "old" {
+		t.Errorf("closure sees %q after redeclaration and sweep, want old", got)
 	}
 }

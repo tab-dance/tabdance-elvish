@@ -293,6 +293,7 @@ func (op delLocalVarOp) exec(fm *Frame) Exception {
 	// apart.
 	fm.local.infos[op.index].hidden = true
 	fm.local.infos[op.index].activated = true
+	fm.local.hasDeleted = true
 	return nil
 }
 

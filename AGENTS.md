@@ -206,18 +206,20 @@ This fork adds on top of upstream Elvish:
     (`hidden`/`activated`/`captured`, `pkg/eval/ns.go`); declaration ops mark
     entries when they run (`unhideLocalRef`, `fnOp`, `useOp`, `delLocalVarOp`);
     on failure `rollbackAfterChunkException` (`pkg/eval/compiler.go`) resolves
-    per-name winners and tombstones never-executed entries, which
-    `Ns.withoutTombstones` sweeps before the next compilation; the sweep is
-    gated on `Ns.hasTombstones` so clean namespaces skip the O(n) scan. Failed
-    `?(...)` captures tombstone only their own declarations so enclosing
-    compiled indices stay valid. Chunks that declare, redeclare or import
-    nothing at the chunk level (`staticNs.mutated`) share the namespace instead
-    of copying it and skip the rollback entirely - they cannot have pending
-    declarations, and their `set`/`del` effects publish directly. Forms
-    dispatched to pipeline goroutines get a private metadata copy of the
-    namespace (`pipelineOp.exec` in `pkg/eval/compile_effect.go`) so background
-    ops cannot race the rollback. Tests: `pkg/eval/rollback_test.go`,
-    transcripts in `pkg/eval/builtin_special_test.elvts`.
+    per-name winners and tombstones never-executed entries; the pre-compile
+    sweeps drop dead entries before the next compilation
+    (`Ns.withoutDeadEntries` for default-global evals, which removes every
+    deleted entry, and `Ns.withoutTombstones` for nested evals), gated on
+    `Ns.hasDeleted` so clean namespaces skip the O(n) scan. Failed `?(...)`
+    captures tombstone only their own declarations so enclosing compiled indices
+    stay valid. Chunks that declare, redeclare or import nothing at the chunk
+    level (`staticNs.mutated`) share the namespace instead of copying it and
+    skip the rollback entirely - they cannot have pending declarations, and
+    their `set`/`del` effects publish directly. Forms dispatched to pipeline
+    goroutines get a private metadata copy of the namespace (`pipelineOp.exec`
+    in `pkg/eval/compile_effect.go`) so background ops cannot race the rollback.
+    Tests: `pkg/eval/rollback_test.go`, transcripts in
+    `pkg/eval/builtin_special_test.elvts`.
 
     -   **Fork semantics / divergences** (see also `staticVarInfo` in
         `pkg/eval/ns.go`):
@@ -253,12 +255,18 @@ This fork adds on top of upstream Elvish:
             them and rolls them back when the chunk fails. Deterministic, and
             arguably better than upstream's racy leak, but different.
 
-        5.  **Redeclaration growth**: redeclaring a name shadows the old entry
-            and appends a new one (`staticNs.addWith`); `Ns.withoutTombstones`
+        5.  **Redeclaration growth and dead-entry sweep**: redeclaring a name
+            shadows the old entry and appends a new one (`staticNs.addWith`);
+            old bindings may still be captured by closures, but closures hold
+            variable objects directly, not namespace entries, so deleted entries
+            can be dropped at chunk boundaries without affecting them. The
+            default-global pre-compile sweep (`Ns.withoutDeadEntries`, gated on
+            `Ns.hasDeleted`) drops every deleted entry - rollback tombstones,
+            redeclaration shadow entries and leftovers of executed dels - so the
+            layout stays bounded across a session. The nested-eval pre-compile
+            sweep (`Ns.withoutTombstones`, used from `frame.prepareEval`) still
             sweeps only rollback tombstones (`hidden && deleted && !activated`),
-            not redeclaration shadow entries, because old bindings may still be
-            captured by closures. Namespace layout can still grow with
-            redeclarations; only rollback tombstones are swept.
+            since its caller may keep using the unswept layout.
 
 -   **Default-global concurrency contract**: default-global `Eval`,
     `ExtendGlobal`, `DeleteFromGlobal`, `CallInDefaultGlobal` and the readers
