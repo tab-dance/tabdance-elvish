@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync"
 
 	"src.elv.sh/pkg/cli"
 	"src.elv.sh/pkg/edit/highlight"
@@ -132,11 +133,45 @@ func hasGlobalFn(ev *eval.Evaler, name string) bool {
 }
 
 func isDirOrExecutable(fname string) bool {
-	stat, err := os.Stat(fname)
-	return err == nil && (stat.IsDir() || fsutil.IsExecutable(stat))
+	return lookupCommandCache(fname, func() bool {
+		stat, err := os.Stat(fname)
+		return err == nil && (stat.IsDir() || fsutil.IsExecutable(stat))
+	})
 }
 
 func hasExternalCommand(cmd string) bool {
-	_, err := exec.LookPath(cmd)
-	return err == nil
+	return lookupCommandCache(cmd, func() bool {
+		_, err := exec.LookPath(cmd)
+		return err == nil
+	})
+}
+
+// lookupCommandCache memoizes the results of the filesystem lookups behind
+// isDirOrExecutable and hasExternalCommand: they only depend on the name and
+// $PATH (plus filesystem state, which changes rarely), but the highlighter
+// re-runs them for every command word in the buffer after every keystroke,
+// where an uncached $PATH scan costs one stat syscall per PATH entry.
+// Entries are dropped when $PATH changes; a stale entry after an executable
+// was added or removed only mis-colors the command, like a shell's command
+// hash going stale, and a restart clears it.
+var (
+	commandCacheMu   sync.Mutex
+	commandCache     = make(map[string]bool)
+	commandCachePath string
+)
+
+func lookupCommandCache(key string, miss func() bool) bool {
+	commandCacheMu.Lock()
+	defer commandCacheMu.Unlock()
+	path := os.Getenv("PATH")
+	if commandCachePath != path {
+		commandCachePath = path
+		commandCache = make(map[string]bool)
+	}
+	if ok, found := commandCache[key]; found {
+		return ok
+	}
+	ok := miss()
+	commandCache[key] = ok
+	return ok
 }
