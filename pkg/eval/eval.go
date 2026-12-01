@@ -122,8 +122,9 @@ type Evaler struct {
 	//
 	// Rollback of unexecuted declarations never restructures the published
 	// namespace in place: failed-chunk declarations become tombstones (hidden and
-	// deleted entries), which the next Eval sweeps away before compiling
-	// (Ns.withoutTombstones). Forms dispatched to pipeline goroutines get a private
+	// deleted entries), which the next default-global Eval sweeps away before
+	// compiling (Ns.withoutDeadEntries). Forms dispatched to pipeline goroutines
+	// get a private
 	// metadata copy of the namespace (shared variable objects), so their ops can
 	// neither race nor panic against the chunk's rollback bookkeeping.
 	//
@@ -389,6 +390,7 @@ func (ev *Evaler) DeleteFromGlobal(names map[string]struct{}) {
 			g.infos[i].deleted = true
 		}
 	}
+	g.hasDeleted = true
 	ev.global = g
 }
 
@@ -540,8 +542,10 @@ func (cfg *EvalCfg) fillDefaults() {
 // Evaluations using the Evaler's default global namespace are serialized to
 // protect shared namespace runtime metadata. Evaluations with a custom
 // cfg.Global bypass this serialization; callers must synchronize concurrent
-// use of a shared *Ns. Tombstones of rolled-back declarations are swept
-// before compiling, so repeated failures don't grow the namespace.
+// use of a shared *Ns. Dead entries (tombstones of rolled-back declarations,
+// shadow deletions of redeclared names and leftovers of executed dels) are
+// swept before compiling, so the layout doesn't grow with repeated failures
+// or redeclarations.
 func (ev *Evaler) Eval(src parse.Source, cfg EvalCfg) error {
 	cfg.fillDefaults()
 	errFile := cfg.Ports[2].File
@@ -560,10 +564,12 @@ func (ev *Evaler) Eval(src parse.Source, cfg EvalCfg) error {
 	ev.mu.RLock()
 	b := ev.builtin
 	if defaultGlobal {
-		// Sweep tombstones left by rolled-back declarations of earlier
-		// chunks, so that they don't accumulate. The swept namespace is
-		// observably equivalent and becomes the base of this compilation.
-		cfg.Global = ev.global.withoutTombstones()
+		// Sweep dead entries left by earlier chunks - tombstones of rolled-back
+		// declarations, shadow deletions of redeclared names, leftovers of
+		// executed dels - so that the layout doesn't grow with every
+		// redeclaration. The swept namespace is observably equivalent and
+		// becomes the base of this compilation.
+		cfg.Global = ev.global.withoutDeadEntries()
 	}
 	g := cfg.Global
 	ev.mu.RUnlock()

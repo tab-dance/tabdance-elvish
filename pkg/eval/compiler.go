@@ -70,8 +70,9 @@ func compile(b, g *staticNs, modules []string, tree parse.Tree, w io.Writer) (ns
 // declarations are unresolvable both at runtime and to later compilations.
 // Tombstones preserve the slot layout: forms still running in background
 // pipelines hold the same namespace object, and truncating it in place would
-// race or panic. The next compilation sweeps tombstones away (see
-// Ns.withoutTombstones), so they do not accumulate.
+// race or panic. The next compilation sweeps them away (Ns.withoutDeadEntries
+// for default-global evals, Ns.withoutTombstones for nested evals), so they do
+// not accumulate.
 //
 // When capture is false (chunk-level rollback), execution of the code that
 // failed has stopped, and all unexecuted declarations of the chunk are
@@ -81,9 +82,9 @@ func compile(b, g *staticNs, modules []string, tree parse.Tree, w io.Writer) (ns
 // of enclosing forms are left for their own ops.
 func rollbackAfterChunkException(fm *Frame, capture bool) {
 	// The rollback may create tombstones (via markEntryGone, or by flipping
-	// losers to hidden+deleted); flag them for the pre-compile sweep. Setting
+	// losers to hidden+deleted); flag them for the pre-compile sweeps. Setting
 	// this conservatively is fine: a false positive costs one O(n) scan.
-	fm.local.hasTombstones = true
+	fm.local.hasDeleted = true
 	boundary := fm.rollbackBoundary
 	infos := fm.local.infos
 	for i := 0; i < boundary && i < len(fm.rollbackOrig); i++ {
@@ -194,10 +195,10 @@ func (op nsOp) prepare(fm *Frame) (*Ns, func() Exception) {
 		// Pre-existing slots start unactivated; executed ops set it.
 		//
 		// Resetting activation can turn an executed del (hidden, deleted,
-		// activated) into a sweepable tombstone, so keep the tombstone flag
-		// accurate for the pre-compile sweep.
-		if newLocal.infos[i].hidden && newLocal.infos[i].deleted {
-			newLocal.hasTombstones = true
+		// activated) into a sweepable tombstone. Flag every deleted entry so
+		// the pre-compile sweeps know the layout needs sweeping.
+		if newLocal.infos[i].deleted {
+			newLocal.hasDeleted = true
 		}
 		newLocal.infos[i].activated = false
 	}
@@ -208,6 +209,9 @@ func (op nsOp) prepare(fm *Frame) (*Ns, func() Exception) {
 		// projections of forms that never ran).
 		newLocal.infos[i].hidden = false
 		newLocal.infos[i].activated = false
+		if newLocal.infos[i].deleted {
+			newLocal.hasDeleted = true
+		}
 		// TODO: Take readOnly into account too
 		newLocal.slots[i] = MakeVarFromName(newLocal.infos[i].name)
 	}

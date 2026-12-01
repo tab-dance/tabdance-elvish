@@ -27,11 +27,13 @@ type Ns struct {
 	// because most namespaces are small enough for linear lookup to be faster
 	// than map access.
 	infos []staticVarInfo
-	// hasTombstones is true when infos may contain tombstones of rolled-back
-	// declarations (hidden, deleted, never activated) that the pre-compile
-	// sweep (withoutTombstones) should remove. It lets the sweep skip its
-	// O(n) scan in the common case; a false positive only costs one scan.
-	hasTombstones bool
+	// hasDeleted is true when infos may contain deleted entries that the
+	// pre-compile sweeps (Ns.withoutTombstones and Ns.withoutDeadEntries)
+	// should remove: tombstones of rolled-back declarations, shadow deletions
+	// of redeclared names, and leftovers of executed dels. It lets the sweeps
+	// skip their O(n) scan in the common case; a false positive only costs
+	// one scan.
+	hasDeleted bool
 }
 
 // Nser is anything that can be converted to an *Ns.
@@ -93,9 +95,9 @@ func CombineNs(ns1, ns2 *Ns) *Ns {
 
 func (ns *Ns) clone() *Ns {
 	return &Ns{
-		slots:         append([]vars.Var(nil), ns.slots...),
-		infos:         append([]staticVarInfo(nil), ns.infos...),
-		hasTombstones: ns.hasTombstones}
+		slots:      append([]vars.Var(nil), ns.slots...),
+		infos:      append([]staticVarInfo(nil), ns.infos...),
+		hasDeleted: ns.hasDeleted}
 }
 
 // Ns returns ns itself.
@@ -201,28 +203,67 @@ func (ns *Ns) static() *staticNs {
 // declarations: entries that are hidden, deleted and never activated. Such
 // entries were never visible to running code, so no closure can reference
 // them; live closures hold variable objects directly, not namespace entries.
-// If there is nothing to sweep, ns itself is returned (and its tombstone flag
-// is cleared, so the next call skips the scan).
+// It is used by the pre-compile sweep of nested evals, which must not drop
+// other deleted entries.
 func (ns *Ns) withoutTombstones() *Ns {
-	if !ns.hasTombstones {
+	return ns.sweepEntries(func(info staticVarInfo) bool {
+		return info.hidden && info.deleted && !info.activated
+	})
+}
+
+// withoutDeadEntries returns a namespace without any deleted entries:
+// tombstones of rolled-back declarations, shadow deletions of redeclared
+// names, and leftovers of executed dels. All of them are invisible to runtime
+// and compile-time lookups, and no compiled code references them across chunk
+// boundaries - closures hold variable objects directly, and each chunk
+// compiles against the swept layout - so they can be dropped between chunks.
+// Keeping them would make the layout grow with every redeclaration, slowing
+// down every later declaring chunk that copies it.
+//
+// Used by the default-global pre-compile sweep; nested evals sweep only
+// tombstones (see withoutTombstones) since their caller may keep using the
+// unswept layout.
+func (ns *Ns) withoutDeadEntries() *Ns {
+	return ns.sweepEntries(func(info staticVarInfo) bool {
+		return info.deleted
+	})
+}
+
+// sweepEntries returns a namespace without entries matching pred. If no entry
+// matches, ns itself is returned, with its dead-entry flag left accurate for
+// the other sweep. Otherwise the swept namespace's flag reflects whether any
+// kept entry is still deleted.
+func (ns *Ns) sweepEntries(pred func(staticVarInfo) bool) *Ns {
+	if !ns.hasDeleted {
 		return ns
 	}
 	sweepable := false
 	for _, info := range ns.infos {
-		if info.hidden && info.deleted && !info.activated {
+		if pred(info) {
 			sweepable = true
 			break
 		}
 	}
 	if !sweepable {
-		ns.hasTombstones = false
+		// Nothing matches the predicate. Keep the flag if any deleted entry
+		// remains, since the other sweep may still need to drop it.
+		for _, info := range ns.infos {
+			if info.deleted {
+				return ns
+			}
+		}
+		ns.hasDeleted = false
 		return ns
 	}
 	kept := 0
+	keptHasDeleted := false
 	swept := &Ns{slots: make([]vars.Var, len(ns.infos)), infos: make([]staticVarInfo, len(ns.infos))}
 	for i, info := range ns.infos {
-		if info.hidden && info.deleted && !info.activated {
+		if pred(info) {
 			continue
+		}
+		if info.deleted {
+			keptHasDeleted = true
 		}
 		swept.slots[kept] = ns.slots[i]
 		swept.infos[kept] = info
@@ -230,6 +271,7 @@ func (ns *Ns) withoutTombstones() *Ns {
 	}
 	swept.slots = swept.slots[:kept:kept]
 	swept.infos = swept.infos[:kept:kept]
+	swept.hasDeleted = keptHasDeleted
 	return swept
 }
 
