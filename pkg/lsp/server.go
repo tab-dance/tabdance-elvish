@@ -378,7 +378,7 @@ func (s *server) completion(_ context.Context, params lsp.CompletionParams) (any
 		}
 		lspItems[i] = env.toCompletionItem(result.Name, label, item.ToInsert, lspRange)
 	}
-	return lspItems, nil
+	return marshalCompletion(lspItems), nil
 }
 
 func (s *server) resolve(_ context.Context, item lsp.CompletionItem) (any, error) {
@@ -397,7 +397,7 @@ func (s *server) resolve(_ context.Context, item lsp.CompletionItem) (any, error
 	if markdown, err := doc.Source(qname); err == nil {
 		item.Documentation = lsp.MarkupContent{Kind: lsp.MKMarkdown, Value: markdown}
 	}
-	return item, nil
+	return marshalCompletion(item), nil
 }
 
 func (s *server) definition(_ context.Context, params lsp.DefinitionParams) (any, error) {

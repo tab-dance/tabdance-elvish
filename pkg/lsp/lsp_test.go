@@ -303,6 +303,20 @@ func TestCompletionDocumentFunction(t *testing.T) {
 	}
 }
 
+func TestCompletionNoEmptyDocumentation(t *testing.T) {
+	f := setup(t)
+	testutil.Setenv(t, "PATH", "")
+	f.conn.Notify(bgCtx, "textDocument/didOpen", didOpenParams(""))
+	var raw json.RawMessage
+	err := f.conn.Call(bgCtx, "textDocument/completion", completionParams(0, 0), &raw)
+	if err != nil {
+		t.Fatalf("completion: %v", err)
+	}
+	if strings.Contains(string(raw), `"documentation"`) {
+		t.Errorf("completion items contain empty documentation field: %s", raw)
+	}
+}
+
 func TestCompletionResolveCommand(t *testing.T) {
 	f := setup(t)
 	testutil.Setenv(t, "PATH", "")

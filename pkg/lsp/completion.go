@@ -1,6 +1,7 @@
 package lsp
 
 import (
+	"encoding/json"
 	"fmt"
 	"strings"
 
@@ -116,4 +117,39 @@ func (env *completionEnv) toCompletionItem(name, label, toInsert string, r lsp.R
 		item.Data = docRef{Name: label, Variable: true}
 	}
 	return item
+}
+
+// marshalCompletion strips empty documentation objects from the emitted JSON.
+// The go-lsp CompletionItem.Documentation field is a value struct, so it is
+// always serialized even when unset; clients treat a present-but-empty
+// documentation as already resolved and never call completionItem/resolve.
+func marshalCompletion(v any) json.RawMessage {
+	b, err := json.Marshal(v)
+	if err != nil {
+		return nil
+	}
+	var m any
+	if json.Unmarshal(b, &m) != nil {
+		return b
+	}
+	var walk func(any)
+	walk = func(x any) {
+		switch x := x.(type) {
+		case []any:
+			for _, e := range x {
+				walk(e)
+			}
+		case map[string]any:
+			if doc, ok := x["documentation"].(map[string]any); ok &&
+				doc["kind"] == "" && doc["value"] == "" {
+				delete(x, "documentation")
+			}
+		}
+	}
+	walk(m)
+	rb, err := json.Marshal(m)
+	if err != nil {
+		return b
+	}
+	return rb
 }
