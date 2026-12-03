@@ -119,6 +119,7 @@ func handler(s *server) jsonrpc2.Handler {
 		"textDocument/didClose":          convertMethod(s.didClose),
 		"textDocument/hover":             convertMethod(s.hover),
 		"textDocument/completion":        convertMethod(s.completion),
+		"completionItem/resolve":         convertMethod(s.resolve),
 		"textDocument/definition":        convertMethod(s.definition),
 		"textDocument/references":        convertMethod(s.references),
 		"textDocument/documentSymbol":    convertMethod(s.documentSymbol),
@@ -367,26 +368,36 @@ func (s *server) completion(_ context.Context, params lsp.CompletionParams) (any
 		return []lsp.CompletionItem{}, nil
 	}
 
+	env := newCompletionEnv(s.evaler, code, document.parseTree.Root)
 	lspItems := make([]lsp.CompletionItem, len(result.Items))
 	lspRange := lspRangeFromRange(code, result.Replace)
-	kind := completionKind(result.Name)
 	for i, item := range result.Items {
 		label := plainText(item.ToShow)
 		if label == "" {
 			label = item.ToInsert
 		}
-		lspItems[i] = lsp.CompletionItem{
-			Label:            label,
-			Kind:             kind,
-			FilterText:       item.ToInsert,
-			InsertTextFormat: lsp.ITFPlainText,
-			TextEdit: &lsp.TextEdit{
-				Range:   lspRange,
-				NewText: item.ToInsert,
-			},
-		}
+		lspItems[i] = env.toCompletionItem(result.Name, label, item.ToInsert, lspRange)
 	}
-	return lspItems, nil
+	return marshalCompletion(lspItems), nil
+}
+
+func (s *server) resolve(_ context.Context, item lsp.CompletionItem) (any, error) {
+	var ref docRef
+	if item.Data == nil {
+		return item, nil
+	}
+	b, err := json.Marshal(item.Data)
+	if err != nil || json.Unmarshal(b, &ref) != nil {
+		return item, nil
+	}
+	qname := ref.Name
+	if ref.Variable {
+		qname = "$" + ref.Name
+	}
+	if markdown, err := doc.Source(qname); err == nil {
+		item.Documentation = lsp.MarkupContent{Kind: lsp.MKMarkdown, Value: markdown}
+	}
+	return marshalCompletion(item), nil
 }
 
 func (s *server) definition(_ context.Context, params lsp.DefinitionParams) (any, error) {
@@ -660,19 +671,4 @@ func plainText(t ui.Text) string {
 		sb.WriteString(seg.Text)
 	}
 	return sb.String()
-}
-
-func completionKind(name string) lsp.CompletionItemKind {
-	switch name {
-	case "command":
-		return lsp.CIKFunction
-	case "variable":
-		return lsp.CIKVariable
-	case "index":
-		return lsp.CIKField
-	case "redir":
-		return lsp.CIKFile
-	default:
-		return lsp.CIKText
-	}
 }
