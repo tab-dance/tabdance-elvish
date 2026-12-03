@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -245,15 +246,21 @@ func TestCompletionItemClassification(t *testing.T) {
 }
 
 func TestCompletionExternalCommand(t *testing.T) {
+	// On Windows executability is determined by the file name extension, so the
+	// fake command must be named with an executable extension there.
+	ext := ""
+	if runtime.GOOS == "windows" {
+		ext = ".exe"
+	}
 	dir := testutil.InTempDir(t)
 	testutil.ApplyDir(testutil.Dir{
-		"fakecmd": testutil.File{Perm: 0755, Content: ""},
+		"fakecmd" + ext: testutil.File{Perm: 0755, Content: ""},
 	})
 	testutil.Setenv(t, "PATH", dir)
 	f := setup(t)
 	items := completeFor(t, f, "fake", lsp.Position{Line: 0, Character: 4})
 
-	item := findItem(t, items, "fakecmd")
+	item := findItem(t, items, "fakecmd"+ext)
 	if item.Kind != lsp.CIKFunction || item.Detail != "external command" {
 		t.Errorf("fakecmd: got kind %v detail %q, want CIKFunction \"external command\"", item.Kind, item.Detail)
 	}
