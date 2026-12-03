@@ -201,6 +201,153 @@ func TestCompletion(t *testing.T) {
 	}
 }
 
+func completeFor(t *testing.T, f *clientFixture, text string, pos lsp.Position) []lsp.CompletionItem {
+	t.Helper()
+	f.conn.Notify(bgCtx, "textDocument/didOpen", didOpenParams(text))
+	var items []lsp.CompletionItem
+	err := f.conn.Call(bgCtx, "textDocument/completion", completionParams(pos.Line, pos.Character), &items)
+	if err != nil {
+		t.Fatalf("completion: %v", err)
+	}
+	return items
+}
+
+func findItem(t *testing.T, items []lsp.CompletionItem, label string) lsp.CompletionItem {
+	t.Helper()
+	for _, item := range items {
+		if item.Label == label {
+			return item
+		}
+	}
+	t.Fatalf("no item labeled %q among %d items", label, len(items))
+	return lsp.CompletionItem{}
+}
+
+func TestCompletionItemClassification(t *testing.T) {
+	f := setup(t)
+	testutil.Setenv(t, "PATH", "")
+	items := completeFor(t, f, "", lsp.Position{Line: 0, Character: 0})
+
+	item := findItem(t, items, "if")
+	if item.Kind != lsp.CIKKeyword || item.Detail != "special form" {
+		t.Errorf("if: got kind %v detail %q, want CIKKeyword \"special form\"", item.Kind, item.Detail)
+	}
+	item = findItem(t, items, "echo")
+	if item.Kind != lsp.CIKFunction || item.Detail != "builtin function" {
+		t.Errorf("echo: got kind %v detail %q, want CIKFunction \"builtin function\"", item.Kind, item.Detail)
+	}
+	if item.SortText == "" {
+		t.Errorf("echo: got empty SortText, want non-empty")
+	}
+	if item.Data == nil {
+		t.Errorf("echo: got nil Data, want doc reference")
+	}
+}
+
+func TestCompletionExternalCommand(t *testing.T) {
+	dir := testutil.InTempDir(t)
+	testutil.ApplyDir(testutil.Dir{
+		"fakecmd": testutil.File{Perm: 0755, Content: ""},
+	})
+	testutil.Setenv(t, "PATH", dir)
+	f := setup(t)
+	items := completeFor(t, f, "fake", lsp.Position{Line: 0, Character: 4})
+
+	item := findItem(t, items, "fakecmd")
+	if item.Kind != lsp.CIKFunction || item.Detail != "external command" {
+		t.Errorf("fakecmd: got kind %v detail %q, want CIKFunction \"external command\"", item.Kind, item.Detail)
+	}
+	if item.Data != nil {
+		t.Errorf("fakecmd: got Data %v, want nil", item.Data)
+	}
+}
+
+func TestCompletionArgumentFiles(t *testing.T) {
+	testutil.InTempDir(t)
+	testutil.ApplyDir(testutil.Dir{
+		"bafile": "",
+		"bardir": testutil.Dir{},
+	})
+	f := setup(t)
+	items := completeFor(t, f, "put ba", lsp.Position{Line: 0, Character: 6})
+
+	item := findItem(t, items, "bafile")
+	if item.Kind != lsp.CIKFile {
+		t.Errorf("bafile: got kind %v, want CIKFile", item.Kind)
+	}
+	item = findItem(t, items, "bardir/")
+	if item.Kind != lsp.CIKFolder || item.Detail != "directory" {
+		t.Errorf("bardir/: got kind %v detail %q, want CIKFolder \"directory\"", item.Kind, item.Detail)
+	}
+}
+
+func TestCompletionVariableNamespace(t *testing.T) {
+	f := setup(t)
+	testutil.Setenv(t, "PATH", "")
+	items := completeFor(t, f, "put $e", lsp.Position{Line: 0, Character: 7})
+
+	item := findItem(t, items, "e:")
+	if item.Kind != lsp.CIKModule || item.Detail != "namespace" {
+		t.Errorf("e:: got kind %v detail %q, want CIKModule \"namespace\"", item.Kind, item.Detail)
+	}
+}
+
+func TestCompletionDocumentFunction(t *testing.T) {
+	f := setup(t)
+	testutil.Setenv(t, "PATH", "")
+	items := completeFor(t, f, "fn foo {|a| }\nfo", lsp.Position{Line: 1, Character: 2})
+
+	item := findItem(t, items, "foo")
+	if item.Kind != lsp.CIKFunction || item.Detail != "function" {
+		t.Errorf("foo: got kind %v detail %q, want CIKFunction \"function\"", item.Kind, item.Detail)
+	}
+}
+
+func TestCompletionResolveCommand(t *testing.T) {
+	f := setup(t)
+	testutil.Setenv(t, "PATH", "")
+	items := completeFor(t, f, "", lsp.Position{Line: 0, Character: 0})
+
+	echo := findItem(t, items, "echo")
+	var resolved lsp.CompletionItem
+	err := f.conn.Call(bgCtx, "completionItem/resolve", echo, &resolved)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	want := must.OK1(doc.Source("echo"))
+	if resolved.Documentation.Value != want {
+		t.Errorf("got documentation %q, want %q", resolved.Documentation.Value, want)
+	}
+}
+
+func TestCompletionResolveVariable(t *testing.T) {
+	f := setup(t)
+	items := completeFor(t, f, "put $pa", lsp.Position{Line: 0, Character: 7})
+
+	paths := findItem(t, items, "paths")
+	var resolved lsp.CompletionItem
+	err := f.conn.Call(bgCtx, "completionItem/resolve", paths, &resolved)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	want := must.OK1(doc.Source("$paths"))
+	if resolved.Documentation.Value != want {
+		t.Errorf("got documentation %q, want %q", resolved.Documentation.Value, want)
+	}
+}
+
+func TestCompletionResolveWithoutRef(t *testing.T) {
+	f := setup(t)
+	var resolved lsp.CompletionItem
+	err := f.conn.Call(bgCtx, "completionItem/resolve", lsp.CompletionItem{Label: "x"}, &resolved)
+	if err != nil {
+		t.Fatalf("resolve: %v", err)
+	}
+	if resolved.Documentation.Value != "" {
+		t.Errorf("got documentation %q, want empty", resolved.Documentation.Value)
+	}
+}
+
 func TestDefinition(t *testing.T) {
 	f := setup(t)
 	text := "fn foo { }\nfoo\n"
