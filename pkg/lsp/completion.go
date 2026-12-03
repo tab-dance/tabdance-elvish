@@ -3,6 +3,7 @@ package lsp
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"strings"
 
 	lsp "pkg.nimblebun.works/go-lsp"
@@ -76,8 +77,9 @@ func (env *completionEnv) classify(name, label, toInsert string) (lsp.Completion
 		}
 		return lsp.CIKVariable, 0, ""
 	case "argument":
+		sep := string(os.PathSeparator)
 		switch {
-		case strings.HasSuffix(label, "/"):
+		case strings.HasSuffix(label, sep):
 			return lsp.CIKFolder, 0, "directory"
 		case strings.HasPrefix(toInsert, "$"), strings.HasPrefix(toInsert, "@"):
 			return lsp.CIKVariable, 0, ""

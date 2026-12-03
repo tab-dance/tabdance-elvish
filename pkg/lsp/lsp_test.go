@@ -282,9 +282,9 @@ func TestCompletionArgumentFiles(t *testing.T) {
 	if item.Kind != lsp.CIKFile {
 		t.Errorf("bafile: got kind %v, want CIKFile", item.Kind)
 	}
-	item = findItem(t, items, "bardir/")
+	item = findItem(t, items, "bardir"+string(os.PathSeparator))
 	if item.Kind != lsp.CIKFolder || item.Detail != "directory" {
-		t.Errorf("bardir/: got kind %v detail %q, want CIKFolder \"directory\"", item.Kind, item.Detail)
+		t.Errorf("dir: got kind %v detail %q, want CIKFolder \"directory\"", item.Kind, item.Detail)
 	}
 }
 
